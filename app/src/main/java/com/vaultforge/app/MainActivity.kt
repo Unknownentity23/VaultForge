@@ -149,6 +149,7 @@ class MainActivity : ComponentActivity() {
                             entry = activeVideo!!,
                             prefs = prefs,
                             startFromBeginning = playFromBeginning,
+                            onSuppressAutoLock = { suppressNextAutoLock = true },
                             onBack = {
                                 activeVideo = null
                                 playFromBeginning = false
