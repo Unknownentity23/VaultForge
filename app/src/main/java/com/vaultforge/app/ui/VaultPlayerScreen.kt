@@ -53,6 +53,7 @@ import java.io.FileOutputStream
 fun VaultPlayerScreen(
     entry: MediaEntry,
     prefs: VaultPrefs,
+    startFromBeginning: Boolean = false,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -63,15 +64,12 @@ fun VaultPlayerScreen(
     var currentPos by remember { mutableLongStateOf(0L) }
     var duration by remember { mutableLongStateOf(1L) }
 
-    // A-B Looping state
     var loopA by remember { mutableStateOf<Long?>(null) }
     var loopB by remember { mutableStateOf<Long?>(null) }
 
-    // Playback speed
     val speeds = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
     var speedIndex by remember { mutableIntStateOf(2) }
 
-    // Thumbnail scrubbing state
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubTargetMs by remember { mutableLongStateOf(0L) }
     var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -83,12 +81,14 @@ fun VaultPlayerScreen(
         }
     }
 
-    val player = remember(entry.videoPath) {
+    val player = remember(entry.videoPath, startFromBeginning) {
         ExoPlayer.Builder(context).build().apply {
             setMediaItem(MediaItem.fromUri(Uri.fromFile(File(entry.videoPath))))
             prepare()
-            val savedPos = prefs.getResumePosition(entry.videoPath)
-            if (savedPos > 2000L) seekTo(savedPos)
+            if (!startFromBeginning) {
+                val savedPos = prefs.getResumePosition(entry.videoPath)
+                if (savedPos > 2000L) seekTo(savedPos)
+            }
             playWhenReady = true
         }
     }
@@ -97,32 +97,33 @@ fun VaultPlayerScreen(
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+                if (!playing && player.duration > 0L) {
+                    prefs.saveWatchProgress(entry.videoPath, player.currentPosition, player.duration)
+                }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_READY) {
-                    duration = player.duration.coerceAtLeast(1L)
+                if (playbackState == Player.STATE_READY && player.duration > 0L) {
+                    duration = player.duration
                 }
             }
         }
         player.addListener(listener)
         onDispose {
-            val pos = player.currentPosition
-            val dur = player.duration
-            prefs.saveResumePosition(entry.videoPath, if (dur > 0 && pos > dur - 5000L) 0L else pos)
+            val dur = player.duration.takeIf { it > 0L } ?: duration
+            prefs.saveWatchProgress(entry.videoPath, player.currentPosition, dur)
             player.removeListener(listener)
             player.release()
             runCatching { retriever.release() }
         }
     }
 
-    // Position ticker + A-B loop enforcement
     LaunchedEffect(player, loopA, loopB) {
         while (true) {
             if (!isScrubbing) {
                 val pos = player.currentPosition
                 currentPos = pos
-                if (player.duration > 0) duration = player.duration
+                if (player.duration > 0L) duration = player.duration
 
                 val a = loopA
                 val b = loopB
@@ -134,7 +135,6 @@ fun VaultPlayerScreen(
         }
     }
 
-    // Debounced thumbnail extraction while scrubbing
     LaunchedEffect(isScrubbing, scrubTargetMs) {
         if (!isScrubbing) {
             previewBitmap = null
@@ -223,7 +223,6 @@ fun VaultPlayerScreen(
         )
 
         if (showControls) {
-            // Top bar
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -258,7 +257,6 @@ fun VaultPlayerScreen(
                 }
             }
 
-            // Center transport + frame stepping
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(18.dp),
@@ -319,7 +317,6 @@ fun VaultPlayerScreen(
                 }
             }
 
-            // Bottom scrubber + thumbnail preview + A-B loop controls
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -348,7 +345,7 @@ fun VaultPlayerScreen(
                         }
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = formatMs(scrubTargetMs),
+                            text = formatPlayerMs(scrubTargetMs),
                             color = Color.White,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
@@ -382,19 +379,18 @@ fun VaultPlayerScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "${formatMs(sliderPos)} / ${formatMs(duration)}",
+                        text = "${formatPlayerMs(sliderPos)} / ${formatPlayerMs(duration)}",
                         color = Color(0xFFD0D4E0),
                         fontSize = 12.sp
                     )
                     Spacer(Modifier.weight(1f))
 
-                    // A-B Segment Looping Controls
                     AssistChip(
                         onClick = {
                             loopA = currentPos
                             if (loopB != null && loopB!! <= currentPos) loopB = null
                         },
-                        label = { Text(if (loopA != null) "A: ${formatMs(loopA!!)}" else "Set A", fontSize = 11.sp) },
+                        label = { Text(if (loopA != null) "A: ${formatPlayerMs(loopA!!)}" else "Set A", fontSize = 11.sp) },
                         colors = AssistChipDefaults.assistChipColors(
                             containerColor = if (loopA != null) Color(0xFF3E1820) else Color(0xFF1F222C),
                             labelColor = Color.White
@@ -403,15 +399,13 @@ fun VaultPlayerScreen(
                     Spacer(Modifier.width(6.dp))
                     AssistChip(
                         onClick = {
-                            if (loopA == null) {
-                                loopA = 0L
-                            }
+                            if (loopA == null) loopA = 0L
                             if (currentPos > (loopA ?: 0L)) {
                                 loopB = currentPos
                                 player.seekTo(loopA!!)
                             }
                         },
-                        label = { Text(if (loopB != null) "B: ${formatMs(loopB!!)}" else "Set B", fontSize = 11.sp) },
+                        label = { Text(if (loopB != null) "B: ${formatPlayerMs(loopB!!)}" else "Set B", fontSize = 11.sp) },
                         colors = AssistChipDefaults.assistChipColors(
                             containerColor = if (loopB != null) Color(0xFF3E1820) else Color(0xFF1F222C),
                             labelColor = Color.White
@@ -435,7 +429,7 @@ fun VaultPlayerScreen(
     }
 }
 
-private fun formatMs(ms: Long): String {
+private fun formatPlayerMs(ms: Long): String {
     val totalSec = (ms / 1000L).coerceAtLeast(0L)
     val h = totalSec / 3600
     val m = (totalSec % 3600) / 60
