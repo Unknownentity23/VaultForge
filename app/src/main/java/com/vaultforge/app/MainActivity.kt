@@ -67,6 +67,8 @@ class MainActivity : ComponentActivity() {
             var entries by remember { mutableStateOf<List<MediaEntry>>(emptyList()) }
             var isScanning by remember { mutableStateOf(false) }
             var activeVideo by remember { mutableStateOf<MediaEntry?>(null) }
+            var playFromBeginning by remember { mutableStateOf(false) }
+            var prefsRevision by remember { mutableIntStateOf(0) }
             var statusMessage by remember { mutableStateOf<String?>(null) }
 
             fun rescanLibrary() {
@@ -81,6 +83,7 @@ class MainActivity : ComponentActivity() {
                         NfoParser.scanFolders(folders)
                     }
                     entries = result
+                    prefsRevision++
                     isScanning = false
                 }
             }
@@ -145,7 +148,12 @@ class MainActivity : ComponentActivity() {
                         VaultPlayerScreen(
                             entry = activeVideo!!,
                             prefs = prefs,
-                            onBack = { activeVideo = null }
+                            startFromBeginning = playFromBeginning,
+                            onBack = {
+                                activeVideo = null
+                                playFromBeginning = false
+                                prefsRevision++
+                            }
                         )
                     }
 
@@ -154,6 +162,7 @@ class MainActivity : ComponentActivity() {
                             entries = entries,
                             isScanning = isScanning,
                             prefs = prefs,
+                            prefsRevision = prefsRevision,
                             statusMessage = statusMessage,
                             onClearStatus = { statusMessage = null },
                             onRefresh = { rescanLibrary() },
@@ -189,7 +198,11 @@ class MainActivity : ComponentActivity() {
                                 activeVideo = null
                                 isUnlocked = false
                             },
-                            onPlay = { entry -> activeVideo = entry }
+                            onPrefsMutated = { prefsRevision++ },
+                            onPlay = { entry, fromStart ->
+                                playFromBeginning = fromStart
+                                activeVideo = entry
+                            }
                         )
                     }
                 }
@@ -248,7 +261,7 @@ private fun PermissionGateScreen(onGrant: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF0C0D10))
+            .background(Color(0xFF0A0A0D))
             .padding(32.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
